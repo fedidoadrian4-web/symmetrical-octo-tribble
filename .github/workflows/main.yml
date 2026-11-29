@@ -1,0 +1,89 @@
+name: RDP Otimizado
+on:
+  workflow_dispatch:
+
+jobs:
+  secure-rdp:
+    runs-on: windows-latest
+    timeout-minutes: 360
+    steps:
+      - name: Otimizar Windows e Desempenho
+        run: |
+          # 1. Ativar plano de energia de Alto Desempenho
+          powercfg -setactive 8c5e7fda-e8bf-4a96-9a85-a6e23a8c635c
+
+          # 2. Desativar monitoramento em tempo real do Windows Defender (ganho alto de CPU/Disco)
+          Set-MpPreference -DisableRealtimeMonitoring $true -ErrorAction SilentlyContinue
+
+          # 3. Desativar efeitos visuais e animações do Windows
+          Set-ItemProperty -Path "HKCU:\Software\Microsoft\Windows\CurrentVersion\Explorer\VisualEffects" -Name "VisualFXSetting" -Value 2 -Force
+
+          # 4. Desativar serviços desnecessarios para VM
+          $services = @("SysMain", "WSearch", "DiagTrack", "MapsBroker", "Spooler")
+          foreach ($svc in $services) {
+            Stop-Service -Name $svc -Force -ErrorAction SilentlyContinue
+            Set-Service -Name $svc -StartupType Disabled -ErrorAction SilentlyContinue
+          }
+
+      - name: Configurar RDP com Baixa Latencia
+        run: |
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server' -Name "fDenyTSConnections" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "UserAuthentication" -Value 0 -Force
+          Set-ItemProperty -Path 'HKLM:\System\CurrentControlSet\Control\Terminal Server\WinStations\RDP-Tcp' -Name "SecurityLayer" -Value 0 -Force
+          
+          # Otimizacao de frames e compressao no RDP
+          New-Item -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Force | Out-Null
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Name "bEnumerateHWBeforeSW" -Value 1 -Force
+          Set-ItemProperty -Path "HKLM:\SOFTWARE\Policies\Microsoft\Windows NT\Terminal Services" -Name "fEnableVirtualizedGraphics" -Value 1 -Force
+
+          netsh advfirewall firewall delete rule name="RDP-Tailscale" 2>$null
+          netsh advfirewall firewall add rule name="RDP-Tailscale" dir=in action=allow protocol=TCP localport=3389
+          Restart-Service -Name TermService -Force
+
+      - name: Instalar Chrome e Roblox Studio
+        run: |
+          # Instala Google Chrome via Chocolatey
+          choco install googlechrome -y --no-progress
+
+          # Baixa o instalador oficial do Roblox Studio na Area de Trabalho Publica
+          try {
+            $ProgressPreference = 'SilentlyContinue'
+            Invoke-WebRequest -Uri "https://rbxcdn.com" -OutFile "C:\Users\Public\Desktop\RobloxStudioInstaller.exe" -UseBasicParsing
+            Write-Output "Instalador do Roblox Studio baixado com sucesso!"
+          } catch {
+            Write-Warning "Nao foi possivel baixar o Roblox Studio automaticamente. Voce pode baixar pelo Chrome depois de conectar."
+          }
+
+      - name: Criar Usuario RDP
+        run: |
+          $charSet = @{
+            Upper   = [char[]](65..90)
+            Lower   = [char[]](97..122)
+            Number  = [char[]](48..57)
+            Special = ([char[]](33..47) + [char[]](58..64) + [char[]](91..96) + [char[]](123..126))
+          }
+          $rawPassword = @()
+          $rawPassword += $charSet.Upper | Get-Random -Count 4
+          $rawPassword += $charSet.Lower | Get-Random -Count 4
+          $rawPassword += $charSet.Number | Get-Random -Count 4
+          $rawPassword += $charSet.Special | Get-Random -Count 4
+          $password = -join ($rawPassword | Sort-Object { Get-Random })
+
+          $securePass = ConvertTo-SecureString $password -AsPlainText -Force
+          New-LocalUser -Name "runneradmin_rdp" -Password $securePass -FullName "RDP User" -AccountNeverExpires
+          Add-LocalGroupMember -Group "Administrators" -Member "runneradmin_rdp"
+
+          Write-Output "========================================="
+          Write-Output "Usuario: runneradmin_rdp"
+          Write-Output "Senha: $password"
+          Write-Output "========================================="
+
+      - name: Conectar ao Tailscale
+        uses: tailscale/github-action@v2
+        with:
+          authkey: ${{ secrets.TS_AUTHKEY }}
+
+      - name: Manter VM Ativa
+        run: |
+          Write-Output "VM pronta! Conecte pelo IP do Tailscale."
+          Start-Sleep -Seconds 20500
